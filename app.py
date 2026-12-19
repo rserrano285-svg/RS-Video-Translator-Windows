@@ -5,6 +5,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 import time
 import tempfile
 import threading
@@ -15,11 +16,19 @@ import uuid
 import wave
 from pathlib import Path
 
+# Constante única para ocultar la consola en procesos hijos de Windows (ffmpeg).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
 APP_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("VIDEO_TRANSLATOR_DATA", Path.home() / "Downloads" / "RS Video Translator Windows" / "datos"))
+DATA_DIR = Path(
+    os.environ.get(
+        "VIDEO_TRANSLATOR_DATA",
+        Path.home() / "Downloads" / "RS Video Translator Windows" / "datos",
+    )
+)
 JOBS_DIR = DATA_DIR / "jobs"
 EXPORT_DIR = DATA_DIR / "exports"
 ALLOWED_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
@@ -34,13 +43,54 @@ OLLAMA_MAX_BATCH_CHARACTERS = 12000
 OLLAMA_REQUEST_TIMEOUT = 120
 
 LANGUAGE_NAMES = {
-    "en": "English", "es": "Spanish", "fr": "French", "de": "German",
-    "it": "Italian", "pt": "Portuguese", "ru": "Russian", "zh": "Chinese",
-    "ja": "Japanese", "ar": "Arabic", "hi": "Hindi", "nl": "Dutch", "sv": "Swedish",
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ar": "Arabic",
+    "hi": "Hindi",
+    "nl": "Dutch",
+    "sv": "Swedish",
 }
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+
+# Logging: siempre escribe en app.log dentro de la carpeta de datos de la app.
+LOG_DIR = DATA_DIR / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOG_DIR / "app.log"
+
+_log_handlers = [logging.FileHandler(LOG_FILE, encoding="utf-8")]
+if sys.stdout is not None:
+    _log_handlers.append(logging.StreamHandler(sys.stdout))
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=_log_handlers,
+)
+
+# Con pythonw.exe, sys.stdout y sys.stderr son None: redirigimos print() y
+# tracebacks al logger para no perder mensajes aunque no haya consola.
+class _LoggerWriter:
+    def __init__(self, level):
+        self.level = level
+
+    def write(self, message):
+        if message.strip():
+            logging.log(self.level, message.rstrip())
+
+    def flush(self):
+        pass
+
+
+sys.stdout = _LoggerWriter(logging.INFO)
+sys.stderr = _LoggerWriter(logging.ERROR)
 
 _jobs = {}
 _jobs_lock = threading.Lock()
@@ -65,7 +115,9 @@ def _ollama_request(path, payload=None):
         method="GET" if body is None else "POST",
     )
     try:
-        with urllib.request.urlopen(request_object, timeout=OLLAMA_REQUEST_TIMEOUT) as response:
+        with urllib.request.urlopen(
+            request_object, timeout=OLLAMA_REQUEST_TIMEOUT
+        ) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         try:
@@ -103,7 +155,10 @@ def _ollama_translate(texts, source_language, target_language):
             "think": False,
             "options": {"temperature": 0.1},
             "messages": [
-                {"role": "system", "content": "You translate subtitle text accurately."},
+                {
+                    "role": "system",
+                    "content": "You translate subtitle text accurately.",
+                },
                 {"role": "user", "content": prompt},
             ],
         },
@@ -115,7 +170,9 @@ def _ollama_translate(texts, source_language, target_language):
     try:
         translations = json.loads(content).get("translations")
     except (TypeError, json.JSONDecodeError, AttributeError) as error:
-        raise OllamaError("Qwen3 devolvió subtítulos en un formato no válido.") from error
+        raise OllamaError(
+            "Qwen3 devolvió subtítulos en un formato no válido."
+        ) from error
     if (
         not isinstance(translations, list)
         or len(translations) != len(texts)
@@ -136,7 +193,9 @@ def _google_request(url):
     wait_for_slot = _GOOGLE_MIN_INTERVAL - (time.monotonic() - _GOOGLE_LAST_CALL)
     if wait_for_slot > 0:
         time.sleep(wait_for_slot)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    )
     with urllib.request.urlopen(req, timeout=20) as response:
         data = json.loads(response.read().decode("utf-8"))
     _GOOGLE_LAST_CALL = time.monotonic()
@@ -156,7 +215,9 @@ def _parse_google_response(data):
         if first and isinstance(first[0], str):
             return first[0]
         return "".join(
-            part[0] for part in first if isinstance(part, list) and isinstance(part[0], str)
+            part[0]
+            for part in first
+            if isinstance(part, list) and isinstance(part[0], str)
         )
     return ""
 
@@ -170,7 +231,9 @@ def _mymemory_translate(text, source_language, target_language):
     with urllib.request.urlopen(req, timeout=20) as response:
         data = json.loads(response.read().decode("utf-8"))
     translated = (data.get("responseData") or {}).get("translatedText", "")
-    if not translated or re.search(r"MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE PAIR", translated, re.I):
+    if not translated or re.search(
+        r"MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE PAIR", translated, re.I
+    ):
         raise RuntimeError("MyMemory tampoco pudo traducir")
     return translated
 
@@ -186,11 +249,29 @@ def _google_translate(texts, source_language, target_language):
             continue
 
         sources = [
-            lambda: "https://clients5.google.com/translate_a/t?" + urllib.parse.urlencode(
-                {"client": "dict-chrome-ex", "sl": source_language, "tl": target_language, "dt": "t", "q": text}
+            lambda: (
+                "https://clients5.google.com/translate_a/t?"
+                + urllib.parse.urlencode(
+                    {
+                        "client": "dict-chrome-ex",
+                        "sl": source_language,
+                        "tl": target_language,
+                        "dt": "t",
+                        "q": text,
+                    }
+                )
             ),
-            lambda: "https://translate.googleapis.com/translate_a/single?" + urllib.parse.urlencode(
-                {"client": "gtx", "sl": source_language, "tl": target_language, "dt": "t", "q": text}
+            lambda: (
+                "https://translate.googleapis.com/translate_a/single?"
+                + urllib.parse.urlencode(
+                    {
+                        "client": "gtx",
+                        "sl": source_language,
+                        "tl": target_language,
+                        "dt": "t",
+                        "q": text,
+                    }
+                )
             ),
         ]
         translated = ""
@@ -198,7 +279,9 @@ def _google_translate(texts, source_language, target_language):
         for attempt in range(4):
             for make_url in sources:
                 try:
-                    translated = _parse_google_response(_google_request(make_url())).strip()
+                    translated = _parse_google_response(
+                        _google_request(make_url())
+                    ).strip()
                     if translated:
                         break
                 except urllib.error.HTTPError as error:
@@ -210,11 +293,13 @@ def _google_translate(texts, source_language, target_language):
             if translated:
                 break
             if attempt < 3:
-                time.sleep(min(12, 0.8 * (2 ** attempt)) + random.uniform(0, 0.4))
+                time.sleep(min(12, 0.8 * (2**attempt)) + random.uniform(0, 0.4))
 
         if not translated:
             try:
-                translated = _mymemory_translate(text, source_language, target_language).strip()
+                translated = _mymemory_translate(
+                    text, source_language, target_language
+                ).strip()
             except Exception as error:
                 raise RuntimeError(
                     f"Google Translate no respondió ({last_error}) y MyMemory tampoco: {error}"
@@ -253,7 +338,10 @@ def _ollama_correct_translation(
             "think": False,
             "options": {"temperature": 0.1},
             "messages": [
-                {"role": "system", "content": "You carefully edit translated video subtitles."},
+                {
+                    "role": "system",
+                    "content": "You carefully edit translated video subtitles.",
+                },
                 {"role": "user", "content": prompt},
             ],
         },
@@ -265,7 +353,9 @@ def _ollama_correct_translation(
     try:
         translation = json.loads(content).get("translation")
     except (TypeError, json.JSONDecodeError, AttributeError) as error:
-        raise OllamaError("Qwen3 devolvió una corrección en un formato no válido.") from error
+        raise OllamaError(
+            "Qwen3 devolvió una corrección en un formato no válido."
+        ) from error
     if (
         not isinstance(translation, str)
         or not translation.strip()
@@ -287,7 +377,9 @@ def _estimate_voice_gender(video_path):
 
     try:
         with av.open(str(video_path)) as container:
-            stream = next((item for item in container.streams if item.type == "audio"), None)
+            stream = next(
+                (item for item in container.streams if item.type == "audio"), None
+            )
             if stream is None:
                 return "unknown"
             chunks = []
@@ -313,11 +405,11 @@ def _estimate_voice_gender(video_path):
     frame_size = int(rate * 0.04)
     pitches = []
     for start in range(0, len(audio) - frame_size, frame_size * 2):
-        frame = audio[start:start + frame_size]
-        if float(np.sqrt(np.mean(frame ** 2))) < 0.01:
+        frame = audio[start : start + frame_size]
+        if float(np.sqrt(np.mean(frame**2))) < 0.01:
             continue
         frame = frame - frame.mean()
-        correlation = np.correlate(frame, frame, mode="full")[frame_size - 1:]
+        correlation = np.correlate(frame, frame, mode="full")[frame_size - 1 :]
         low, high = int(rate / 300), int(rate / 80)
         if high <= low or high >= len(correlation):
             continue
@@ -373,7 +465,9 @@ def _validate_render_request(data, job):
     rows = data.get("segments")
     original_segments = job["segments"]
     if not isinstance(rows, list) or len(rows) != len(original_segments):
-        raise ValueError("Subtitle lines changed unexpectedly. Translate the video again.")
+        raise ValueError(
+            "Subtitle lines changed unexpectedly. Translate the video again."
+        )
     if len(rows) > MAX_SUBTITLE_COUNT:
         raise ValueError("This video has too many subtitle lines to render.")
 
@@ -386,7 +480,12 @@ def _validate_render_request(data, job):
             raise ValueError("Subtitle text must be 2000 characters or fewer.")
         start = float(original["start"])
         end = float(original["end"])
-        if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
+        if (
+            not math.isfinite(start)
+            or not math.isfinite(end)
+            or start < 0
+            or end <= start
+        ):
             raise ValueError("Subtitle timing is invalid.")
         segments.append(
             {
@@ -415,7 +514,9 @@ def _validate_render_request(data, job):
     except (OverflowError, TypeError, ValueError):
         raise ValueError("Choose a valid horizontal subtitle position.") from None
     if not 5 <= x_position <= 95:
-        raise ValueError("Horizontal subtitle position must be between 5 and 95 percent.")
+        raise ValueError(
+            "Horizontal subtitle position must be between 5 and 95 percent."
+        )
 
     color = data.get("color", "#FFFFFF")
     if not isinstance(color, str) or re.fullmatch(r"#[0-9A-Fa-f]{6}", color) is None:
@@ -483,7 +584,9 @@ def _write_ass(
     background_green = background_color[3:5]
     background_blue = background_color[5:7]
     ass_alpha = max(0, min(255, round((100 - background_opacity) * 255 / 100)))
-    ass_background = f"&H{ass_alpha:02X}{background_blue}{background_green}{background_red}"
+    ass_background = (
+        f"&H{ass_alpha:02X}{background_blue}{background_green}{background_red}"
+    )
     video_font_size = max(12, round(font_size * height / 360))
     box_padding = max(3, round(video_font_size * 0.4))
     margin_horizontal = round(width * 0.07)
@@ -556,7 +659,9 @@ def _create_dub_track(segments, voice_id, duration, output_path, temp_dir, job_i
                 stream.Close()
                 stream = None
                 if not clip_path.is_file():
-                    raise RuntimeError(f"The voice engine did not create line {index + 1}.")
+                    raise RuntimeError(
+                        f"The voice engine did not create line {index + 1}."
+                    )
 
                 with wave.open(str(clip_path), "rb") as audio_file:
                     channels = audio_file.getnchannels()
@@ -565,7 +670,9 @@ def _create_dub_track(segments, voice_id, duration, output_path, temp_dir, job_i
                     samples = audio_file.readframes(audio_file.getnframes())
                 clip_path.unlink()
                 if sample_width != 2 or channels < 1:
-                    raise RuntimeError("The selected voice returned an unsupported audio format.")
+                    raise RuntimeError(
+                        "The selected voice returned an unsupported audio format."
+                    )
 
                 clip = np.frombuffer(samples, dtype="<i2").astype(np.float32) / 32768
                 if channels > 1:
@@ -620,7 +727,9 @@ def _render_video(
 
     try:
         EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=f"{job_id}-", dir=JOBS_DIR) as temp_name:
+        with tempfile.TemporaryDirectory(
+            prefix=f"{job_id}-", dir=JOBS_DIR
+        ) as temp_name:
             temp_dir = Path(temp_name)
             subtitle_path = temp_dir / "translated.ass"
             with av.open(str(video_path)) as source:
@@ -723,9 +832,13 @@ def _render_video(
                 encoding="utf-8",
                 errors="replace",
                 check=False,
+                creationflags=NO_WINDOW,
             )
             if result.returncode != 0:
-                detail = result.stderr.strip()[-2000:] or "FFmpeg could not render this video."
+                detail = (
+                    result.stderr.strip()[-2000:]
+                    or "FFmpeg could not render this video."
+                )
                 raise RuntimeError(detail)
             if not output_path.is_file() or output_path.stat().st_size == 0:
                 raise RuntimeError("The renderer did not create a downloadable video.")
@@ -809,7 +922,9 @@ def _get_translation_chain(source_code, target_code):
     return None
 
 
-def _process_video(job_id, video_path, source_language, target_language, translation_engine="google"):
+def _process_video(
+    job_id, video_path, source_language, target_language, translation_engine="google"
+):
     try:
         _set_job(job_id, status="processing", stage="Loading speech model", progress=5)
         model = _get_model()
@@ -849,7 +964,9 @@ def _process_video(job_id, video_path, source_language, target_language, transla
         elif translation_engine in {"ollama", "google"} and (
             source_code not in LANGUAGE_NAMES or target_language not in LANGUAGE_NAMES
         ):
-            raise ValueError("The selected translation engine does not support that language.")
+            raise ValueError(
+                "The selected translation engine does not support that language."
+            )
         translated_segments = []
         total = len(transcript)
         if translation_engine == "google":
@@ -857,7 +974,9 @@ def _process_video(job_id, video_path, source_language, target_language, transla
             for offset in range(0, total, batch_size):
                 batch = transcript[offset : offset + batch_size]
                 source_texts = [segment.text.strip() for segment in batch]
-                translations = _google_translate(source_texts, source_code, target_language)
+                translations = _google_translate(
+                    source_texts, source_code, target_language
+                )
                 translated_segments.extend(
                     {
                         "start": max(0.0, float(segment.start)),
@@ -865,7 +984,9 @@ def _process_video(job_id, video_path, source_language, target_language, transla
                         "source": source_text,
                         "text": translated_text,
                     }
-                    for segment, source_text, translated_text in zip(batch, source_texts, translations)
+                    for segment, source_text, translated_text in zip(
+                        batch, source_texts, translations
+                    )
                 )
                 progress = 45 + int(50 * (offset + len(batch)) / total)
                 _set_job(job_id, progress=progress)
@@ -874,7 +995,9 @@ def _process_video(job_id, video_path, source_language, target_language, transla
             for offset in range(0, total, batch_size):
                 batch = transcript[offset : offset + batch_size]
                 source_texts = [segment.text.strip() for segment in batch]
-                translations = _ollama_translate(source_texts, source_code, target_language)
+                translations = _ollama_translate(
+                    source_texts, source_code, target_language
+                )
                 translated_segments.extend(
                     {
                         "start": max(0.0, float(segment.start)),
@@ -882,7 +1005,9 @@ def _process_video(job_id, video_path, source_language, target_language, transla
                         "source": source_text,
                         "text": translated_text,
                     }
-                    for segment, source_text, translated_text in zip(batch, source_texts, translations)
+                    for segment, source_text, translated_text in zip(
+                        batch, source_texts, translations
+                    )
                 )
                 progress = 45 + int(50 * (offset + len(batch)) / total)
                 _set_job(job_id, progress=progress)
@@ -914,7 +1039,9 @@ def _process_video(job_id, video_path, source_language, target_language, transla
         )
     except Exception as error:
         logging.exception("Translation failed for job %s", job_id)
-        _set_job(job_id, status="error", stage="Could not translate video", error=str(error))
+        _set_job(
+            job_id, status="error", stage="Could not translate video", error=str(error)
+        )
         video_path.unlink(missing_ok=True)
 
 
@@ -942,7 +1069,9 @@ def ollama_status():
     try:
         response = _ollama_request("/api/tags")
     except OllamaError as error:
-        return jsonify({"available": False, "model": OLLAMA_MODEL, "error": str(error)}), 503
+        return jsonify(
+            {"available": False, "model": OLLAMA_MODEL, "error": str(error)}
+        ), 503
     models = response.get("models") if isinstance(response, dict) else None
     if not isinstance(models, list):
         return (
@@ -973,7 +1102,9 @@ def ollama_status():
 @app.post("/api/ollama/translate")
 def translate_with_ollama():
     if request.content_length is not None and request.content_length > 64 * 1024:
-        return jsonify({"error": "El lote de subtítulos supera el tamaño permitido."}), 413
+        return jsonify(
+            {"error": "El lote de subtítulos supera el tamaño permitido."}
+        ), 413
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "Se esperaba una solicitud JSON válida."}), 400
@@ -986,16 +1117,22 @@ def translate_with_ollama():
     if source_language == target_language:
         return jsonify({"error": "Elige dos idiomas distintos."}), 400
     if not isinstance(texts, list) or not 1 <= len(texts) <= OLLAMA_MAX_BATCH_SIZE:
-        return jsonify({"error": "Envía entre 1 y 10 líneas de subtítulos por lote."}), 400
+        return jsonify(
+            {"error": "Envía entre 1 y 10 líneas de subtítulos por lote."}
+        ), 400
     if any(
         not isinstance(text, str)
         or not text.strip()
         or len(text) > OLLAMA_MAX_TEXT_LENGTH
         for text in texts
     ):
-        return jsonify({"error": "Cada línea debe contener texto de hasta 2000 caracteres."}), 400
+        return jsonify(
+            {"error": "Cada línea debe contener texto de hasta 2000 caracteres."}
+        ), 400
     if sum(len(text) for text in texts) > OLLAMA_MAX_BATCH_CHARACTERS:
-        return jsonify({"error": "El lote de subtítulos supera el tamaño permitido."}), 400
+        return jsonify(
+            {"error": "El lote de subtítulos supera el tamaño permitido."}
+        ), 400
 
     try:
         translations = _ollama_translate(texts, source_language, target_language)
@@ -1008,7 +1145,9 @@ def translate_with_ollama():
 @app.post("/api/ollama/correct")
 def correct_with_ollama():
     if request.content_length is not None and request.content_length > 64 * 1024:
-        return jsonify({"error": "El contexto de subtítulos supera el tamaño permitido."}), 413
+        return jsonify(
+            {"error": "El contexto de subtítulos supera el tamaño permitido."}
+        ), 413
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "Se esperaba una solicitud JSON válida."}), 400
@@ -1034,21 +1173,26 @@ def correct_with_ollama():
         "next_translation",
     )
     if any(
-        not isinstance(text, str) or not text.strip() or len(text) > OLLAMA_MAX_TEXT_LENGTH
+        not isinstance(text, str)
+        or not text.strip()
+        or len(text) > OLLAMA_MAX_TEXT_LENGTH
         for text in (source_text, current_translation)
     ):
-        return jsonify({"error": "La línea original y su traducción deben contener hasta 2000 caracteres."}), 400
+        return jsonify(
+            {
+                "error": "La línea original y su traducción deben contener hasta 2000 caracteres."
+            }
+        ), 400
     if any(
         not isinstance(data.get(field, ""), str)
         or len(data.get(field, "")) > OLLAMA_MAX_TEXT_LENGTH
         for field in context_fields
     ):
-        return jsonify({"error": "Cada línea de contexto debe contener hasta 2000 caracteres."}), 400
+        return jsonify(
+            {"error": "Cada línea de contexto debe contener hasta 2000 caracteres."}
+        ), 400
 
-    context = {
-        field: data.get(field, "").strip()
-        for field in context_fields
-    }
+    context = {field: data.get(field, "").strip() for field in context_fields}
     context["source_text"] = source_text.strip()
     try:
         translation = _ollama_correct_translation(
@@ -1083,19 +1227,31 @@ def create_job():
     source_language = request.form.get("source_language", "").strip()
     translation_engine = request.form.get("translation_engine", "google").strip()
     if translation_engine not in {"argos", "ollama", "google"}:
-        return jsonify({"error": "Choose Argos Translate, Google Translate or Qwen3."}), 400
+        return jsonify(
+            {"error": "Choose Argos Translate, Google Translate or Qwen3."}
+        ), 400
     if upload is None or not upload.filename:
         return jsonify({"error": "Choose a video file first."}), 400
     if Path(upload.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
-        return jsonify({"error": "Choose a supported video file (MP4, MKV, MOV, WEBM, AVI, or M4V)."}), 400
+        return jsonify(
+            {
+                "error": "Choose a supported video file (MP4, MKV, MOV, WEBM, AVI, or M4V)."
+            }
+        ), 400
     if not target_language:
         return jsonify({"error": "Choose a target language."}), 400
     if translation_engine in {"ollama", "google"}:
         # source_language vacío significa autodetección con Whisper.
-        if (source_language and source_language not in LANGUAGE_NAMES) or target_language not in LANGUAGE_NAMES:
-            return jsonify({"error": "The selected engine does not support that language."}), 400
+        if (
+            source_language and source_language not in LANGUAGE_NAMES
+        ) or target_language not in LANGUAGE_NAMES:
+            return jsonify(
+                {"error": "The selected engine does not support that language."}
+            ), 400
         if source_language and source_language == target_language:
-            return jsonify({"error": "Choose two different languages for translation."}), 400
+            return jsonify(
+                {"error": "Choose two different languages for translation."}
+            ), 400
 
     job_id = uuid.uuid4().hex
     job_dir = JOBS_DIR / job_id
@@ -1144,7 +1300,10 @@ def preview_video(job_id):
     if job is None:
         abort(404)
     video_path = job["_video_path"]
-    if job["status"] not in {"complete", "rendering", "render_error"} or not video_path.is_file():
+    if (
+        job["status"] not in {"complete", "rendering", "render_error"}
+        or not video_path.is_file()
+    ):
         return jsonify({"error": "The source video is not ready for preview."}), 409
     return send_file(video_path, conditional=True, max_age=0)
 
@@ -1158,7 +1317,9 @@ def render_video(job_id):
         if job["status"] not in {"complete", "render_error"}:
             return jsonify({"error": "Translate the video before rendering it."}), 409
         if not job["_video_path"].is_file():
-            return jsonify({"error": "The source video is no longer available. Upload it again."}), 409
+            return jsonify(
+                {"error": "The source video is no longer available. Upload it again."}
+            ), 409
 
     try:
         data = request.get_json(silent=True)
@@ -1177,7 +1338,11 @@ def render_video(job_id):
             voices = _get_tts_voices(job["target_language"])
             gender = (job.get("voice_gender") or "").lower()
             match = next(
-                (item for item in voices if gender and item["gender"].lower().startswith(gender[:4])),
+                (
+                    item
+                    for item in voices
+                    if gender and item["gender"].lower().startswith(gender[:4])
+                ),
                 None,
             )
             voice_id = (match or voices[0])["id"] if voices else "auto"
@@ -1221,7 +1386,9 @@ def preview_output(job_id):
         abort(404)
     if job["status"] != "render_complete" or not job["_output_path"].is_file():
         return jsonify({"error": "The translated video is not ready yet."}), 409
-    return send_file(job["_output_path"], mimetype="video/mp4", conditional=True, max_age=0)
+    return send_file(
+        job["_output_path"], mimetype="video/mp4", conditional=True, max_age=0
+    )
 
 
 @app.get("/api/jobs/<job_id>/download")

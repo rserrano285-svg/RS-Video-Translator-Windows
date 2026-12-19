@@ -2,7 +2,14 @@
 
 Las versiones se documentan aquí y en las notas de release de GitHub; no se muestran en el nombre de la app.
 
-Versión actual: **V8** (2026-12-03).
+Versión actual: **V9** (2026-12-18).
+
+## Mejora — Sin ventana de consola (2026-12-18)
+
+- El acceso directo del escritorio abre ahora `start-rsvt.vbs` con `wscript.exe`, así que no se ve la ventana de PowerShell al iniciar la app (antes `powershell.exe -WindowStyle Hidden` parpadeaba un instante).
+- El renderizado con ffmpeg usa `creationflags=subprocess.CREATE_NO_WINDOW` en Windows; desaparece la consola negra al traducir/guardar el video.
+- Los mensajes y errores se escriben en `~/Downloads/RS Video Translator Windows/datos/logs/app.log`; `sys.stdout` y `sys.stderr` se redirigen al logger para no perder nada con `pythonw.exe`.
+- Se conserva el arranque con `pythonw.exe` y la ejecución oculta de PowerShell desde el VBS.
 
 ## Mejora — Pie de página más grande (2026-12-03)
 
