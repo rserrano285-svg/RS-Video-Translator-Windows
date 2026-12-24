@@ -75,6 +75,7 @@ logging.basicConfig(
     handlers=_log_handlers,
 )
 
+
 # Con pythonw.exe, sys.stdout y sys.stderr son None: redirigimos print() y
 # tracebacks al logger para no perder mensajes aunque no haya consola.
 class _LoggerWriter:
@@ -587,6 +588,7 @@ def _write_ass(
     ass_background = (
         f"&H{ass_alpha:02X}{background_blue}{background_green}{background_red}"
     )
+    # BorderStyle=3 uses OutlineColour for the opaque box (BackColour alone is ignored by libass).
     video_font_size = max(12, round(font_size * height / 360))
     box_padding = max(3, round(video_font_size * 0.4))
     margin_horizontal = round(width * 0.07)
@@ -597,11 +599,11 @@ def _write_ass(
         "ScriptType: v4.00+",
         f"PlayResX: {width}",
         f"PlayResY: {height}",
-        "WrapStyle: 0",
+        "WrapStyle: 1",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,Arial,{video_font_size},{ass_color},&H000000FF,&H00000000,{ass_background},1,0,0,0,100,100,0,0,3,{box_padding},0,5,{margin_horizontal},{margin_horizontal},0,1",
+        f"Style: Default,Arial,{video_font_size},{ass_color},&H000000FF,{ass_background},{ass_background},1,0,0,0,100,100,0,0,3,{box_padding},0,5,{margin_horizontal},{margin_horizontal},0,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -742,10 +744,19 @@ def _render_video(
                 width, height = video_stream.width, video_stream.height
                 has_audio = any(stream.type == "audio" for stream in source.streams)
 
+            # Vertical videos are letterboxed to 16:9 so subtitles can use the
+            # whole preview frame, including the side bars.
+            canvas_width = 2 * round(height * 8 / 9) if height > width else width
+            video_filter = (
+                f"pad={canvas_width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
+                if canvas_width != width
+                else ""
+            ) + "subtitles=translated.ass"
+
             _write_ass(
                 subtitle_path,
                 segments,
-                width,
+                canvas_width,
                 height,
                 font_size,
                 position,
@@ -782,7 +793,7 @@ def _render_video(
             command.extend(
                 [
                     "-vf",
-                    "subtitles=translated.ass",
+                    video_filter,
                     "-map",
                     "0:v:0",
                     "-c:v",

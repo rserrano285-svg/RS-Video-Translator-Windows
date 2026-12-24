@@ -117,20 +117,9 @@ function colorWithOpacity(hex, opacity) {
 }
 
 function getVideoContentRect() {
-  const videoRect = videoPreview.getBoundingClientRect();
-  if (!videoRect.width || !videoRect.height) return null;
-
-  const sourceWidth = videoPreview.videoWidth || videoRect.width;
-  const sourceHeight = videoPreview.videoHeight || videoRect.height;
-  const scale = Math.min(videoRect.width / sourceWidth, videoRect.height / sourceHeight);
-  const width = sourceWidth * scale;
-  const height = sourceHeight * scale;
-  return {
-    left: videoRect.left + (videoRect.width - width) / 2,
-    top: videoRect.top + (videoRect.height - height) / 2,
-    width,
-    height,
-  };
+  const rect = videoPreview.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
 }
 
 function updatePreviewCaptionLayout() {

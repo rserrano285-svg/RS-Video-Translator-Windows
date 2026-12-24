@@ -37,7 +37,9 @@ class OllamaTranslationTests(unittest.TestCase):
         self.assertTrue(response.get_json()["available"])
         ollama_request.assert_called_once_with("/api/tags")
 
-    @patch("app._ollama_request", return_value={"models": [{"name": "llama3.2:latest"}]})
+    @patch(
+        "app._ollama_request", return_value={"models": [{"name": "llama3.2:latest"}]}
+    )
     def test_status_reports_when_configured_model_is_missing(self, _ollama_request):
         response = self.client.get("/api/ollama/status")
         self.assertEqual(response.status_code, 200)
@@ -66,7 +68,9 @@ class OllamaTranslationTests(unittest.TestCase):
     def test_correction_uses_adjacent_context(self, ollama_request):
         ollama_request.return_value = {
             "message": {
-                "content": json.dumps({"translation": "They treated her like a daughter."}),
+                "content": json.dumps(
+                    {"translation": "They treated her like a daughter."}
+                ),
             }
         }
         response = self.client.post(
@@ -119,7 +123,10 @@ class OllamaTranslationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         ollama_request.assert_not_called()
 
-    @patch("app._ollama_request", return_value={"message": {"content": '{"translation":""}'}})
+    @patch(
+        "app._ollama_request",
+        return_value={"message": {"content": '{"translation":""}'}},
+    )
     def test_rejects_empty_correction_result(self, _ollama_request):
         response = self.client.post(
             "/api/ollama/correct",
@@ -148,9 +155,11 @@ class OllamaTranslationTests(unittest.TestCase):
             exports_dir = Path(directory) / "exports"
             job_id = None
             try:
-                with patch.object(app, "JOBS_DIR", jobs_dir), patch.object(
-                    app, "EXPORT_DIR", exports_dir
-                ), patch("app.threading.Thread") as thread_class:
+                with (
+                    patch.object(app, "JOBS_DIR", jobs_dir),
+                    patch.object(app, "EXPORT_DIR", exports_dir),
+                    patch("app.threading.Thread") as thread_class,
+                ):
                     response = self.client.post(
                         "/api/jobs",
                         data={
@@ -163,8 +172,12 @@ class OllamaTranslationTests(unittest.TestCase):
                     )
                     self.assertEqual(response.status_code, 202)
                     job_id = response.get_json()["job_id"]
-                    self.assertEqual(app._find_job(job_id)["translation_engine"], "ollama")
-                    self.assertEqual(thread_class.call_args.kwargs["args"][-1], "ollama")
+                    self.assertEqual(
+                        app._find_job(job_id)["translation_engine"], "ollama"
+                    )
+                    self.assertEqual(
+                        thread_class.call_args.kwargs["args"][-1], "ollama"
+                    )
             finally:
                 if job_id:
                     with app._jobs_lock:
@@ -177,9 +190,11 @@ class OllamaTranslationTests(unittest.TestCase):
             exports_dir = Path(directory) / "exports"
             job_id = None
             try:
-                with patch.object(app, "JOBS_DIR", jobs_dir), patch.object(
-                    app, "EXPORT_DIR", exports_dir
-                ), patch("app.threading.Thread") as thread_class:
+                with (
+                    patch.object(app, "JOBS_DIR", jobs_dir),
+                    patch.object(app, "EXPORT_DIR", exports_dir),
+                    patch("app.threading.Thread") as thread_class,
+                ):
                     response = self.client.post(
                         "/api/jobs",
                         data={
@@ -190,7 +205,9 @@ class OllamaTranslationTests(unittest.TestCase):
                     )
                     self.assertEqual(response.status_code, 202)
                     job_id = response.get_json()["job_id"]
-                    self.assertEqual(app._find_job(job_id)["translation_engine"], "argos")
+                    self.assertEqual(
+                        app._find_job(job_id)["translation_engine"], "argos"
+                    )
                     self.assertEqual(thread_class.call_args.kwargs["args"][-1], "argos")
             finally:
                 if job_id:
@@ -210,7 +227,10 @@ class OllamaTranslationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         ollama_request.assert_not_called()
 
-    @patch("app._ollama_request", return_value={"message": {"content": '{"translations":["Hola"]}'}})
+    @patch(
+        "app._ollama_request",
+        return_value={"message": {"content": '{"translations":["Hola"]}'}},
+    )
     def test_rejects_misaligned_translation_count(self, _ollama_request):
         response = self.client.post(
             "/api/ollama/translate",
@@ -231,7 +251,9 @@ class VideoTranslationEngineTests(unittest.TestCase):
             video_path = Path(directory) / "source.mp4"
             video_path.write_bytes(b"video")
             segments = [
-                SimpleNamespace(start=float(index), end=float(index + 1), text=f"Hola {index}")
+                SimpleNamespace(
+                    start=float(index), end=float(index + 1), text=f"Hola {index}"
+                )
                 for index in range(11)
             ]
             model = SimpleNamespace(
@@ -243,13 +265,16 @@ class VideoTranslationEngineTests(unittest.TestCase):
             with app._jobs_lock:
                 app._jobs[job_id] = {"translation_engine": "ollama"}
             try:
-                with patch("app._get_model", return_value=model), patch(
-                    "app._ollama_translate",
-                    side_effect=[
-                        [f"Hello {index}" for index in range(10)],
-                        ["Hello 10"],
-                    ],
-                ) as ollama_translate:
+                with (
+                    patch("app._get_model", return_value=model),
+                    patch(
+                        "app._ollama_translate",
+                        side_effect=[
+                            [f"Hello {index}" for index in range(10)],
+                            ["Hello 10"],
+                        ],
+                    ) as ollama_translate,
+                ):
                     app._process_video(job_id, video_path, "es", "en", "ollama")
 
                 job = app._find_job(job_id)
@@ -311,14 +336,30 @@ class VideoRenderTests(unittest.TestCase):
         )
         contents = subtitle_path.read_text(encoding="utf-8")
         self.assertIn("Style: Default,Arial,48,&H0034AB12", contents)
-        self.assertIn("&H47000000", contents)
-        self.assertIn("WrapStyle: 0", contents)
+        self.assertIn("&H47000000,&H47000000", contents)
+        self.assertIn("WrapStyle: 1", contents)
         self.assertIn(",3,19,0,5,134,134,0,1", contents)
         self.assertIn(
             r"Dialogue: 0,0:00:01.25,0:00:02.50,Default,,0,0,0,,{\pos(960,886)}",
             contents,
         )
         self.assertIn(r"Hola\Nmundo", contents)
+
+    def test_ass_file_uses_selected_background_color_and_opacity_for_opaque_box(self):
+        subtitle_path = Path(self.temp_dir.name) / "background.ass"
+        app._write_ass(
+            subtitle_path,
+            [{"start": 0, "end": 1, "text": "Hola"}],
+            1080,
+            1920,
+            16,
+            18,
+            "#FFFFFF",
+            "#FF0000",
+            background_opacity=60,
+        )
+        contents = subtitle_path.read_text(encoding="utf-8")
+        self.assertIn("&H660000FF,&H660000FF", contents)
 
     def test_rejects_invalid_subtitle_color(self):
         with self.assertRaisesRegex(ValueError, "valid subtitle text color"):
