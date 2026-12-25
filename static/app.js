@@ -131,7 +131,7 @@ function updatePreviewCaptionLayout() {
     ? Number(subtitleFontSize.value) * contentRect.height / 360
     : Number(subtitleFontSize.value);
   previewCaption.style.setProperty("--subtitle-font-size", `${fontSize}px`);
-  previewCaption.style.maxWidth = `${contentRect.width * 0.86}px`;
+  previewCaption.style.maxWidth = `${contentRect.width * 0.94}px`;
   previewCaption.style.maxHeight = `${contentRect.height * 0.8}px`;
   previewCaption.style.left = `${
     contentRect.left - containerRect.left + contentRect.width * captionXPosition / 100
@@ -171,6 +171,7 @@ function setSubtitleFontSize(value) {
   subtitleFontSize.value = String(fontSize);
   subtitleFontSizeNumber.value = String(fontSize);
   updateSubtitleAppearance();
+  updatePreviewCaption();
   return true;
 }
 
@@ -506,6 +507,53 @@ function renderSubtitles(segments) {
   updatePreviewCaption();
 }
 
+// Máximo dos líneas por subtítulo (misma fórmula que app.py).
+function cueLimit() {
+  const { videoWidth: w, videoHeight: h } = videoPreview;
+  const aspect = w && h && w >= h ? w / h : 16 / 9;
+  const perLine = Math.floor(aspect * 360 * 0.94 / (Number(subtitleFontSize.value) * 0.55));
+  return 2 * Math.max(12, Math.min(72, perLine));
+}
+
+// Parte una frase larga en trozos cortos y reparte el tiempo según su largo.
+function splitCues(segment, limit) {
+  const text = segment.text.trim();
+  if (text.length <= limit) return [segment];
+  let words = text.split(/\s+/);
+  const parts = [];
+  while (words.length) {
+    const remaining = words.join(" ").length;
+    if (remaining <= limit) {
+      parts.push(words.join(" "));
+      break;
+    }
+    const target = remaining / Math.ceil(remaining / limit);
+    let best = 1;
+    let bestScore = Infinity;
+    let length = -1;
+    for (let i = 0; i < words.length; i += 1) {
+      length += words[i].length + 1;
+      if (length > limit) break;
+      const bonus = /[.,;:!?…]$/.test(words[i]) ? limit * 0.2 : 0;
+      const score = Math.abs(length - target) - bonus;
+      if (score < bestScore) {
+        best = i + 1;
+        bestScore = score;
+      }
+    }
+    parts.push(words.slice(0, best).join(" "));
+    words = words.slice(best);
+  }
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const duration = segment.end - segment.start;
+  let used = 0;
+  return parts.map((part) => {
+    const start = segment.start + duration * used / total;
+    used += part.length;
+    return { start, end: segment.start + duration * used / total, text: part };
+  });
+}
+
 function updatePreviewCaption() {
   if (showingOutputVideo) {
     previewCaption.classList.add("hidden");
@@ -524,7 +572,12 @@ function updatePreviewCaption() {
   }
   const row = subtitleList.children[index];
   const translated = row ? row.querySelector(".translated-text") : null;
-  previewCaption.textContent = translated ? translated.value : segments[index].text;
+  const cues = splitCues(
+    { ...segments[index], text: translated ? translated.value : segments[index].text },
+    cueLimit()
+  );
+  const cue = cues.find((item) => currentTime <= item.end) || cues[cues.length - 1];
+  previewCaption.textContent = cue.text;
   previewCaption.classList.toggle("hidden", !previewCaption.textContent);
   updatePreviewCaptionLayout();
 }
@@ -689,7 +742,7 @@ function srtTime(seconds) {
 }
 
 function makeSrt(segments) {
-  return segments.map((segment, index) =>
+  return segments.flatMap((segment) => splitCues(segment, cueLimit())).map((segment, index) =>
     `${index + 1}\n${srtTime(segment.start)} --> ${srtTime(segment.end)}\n${segment.text.trim()}\n`
   ).join("\n");
 }

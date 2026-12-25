@@ -559,6 +559,48 @@ def _validate_render_request(data, job):
     )
 
 
+def _cue_limit(width, height, font_size):
+    """Caracteres por subtítulo: máximo dos líneas (misma fórmula que app.js)."""
+    per_line = int(width / height * 360 * 0.94 / (font_size * 0.55))
+    return 2 * max(12, min(72, per_line))
+
+
+def _split_cues(segment, limit):
+    """Parte una frase larga en trozos cortos y reparte el tiempo según su largo."""
+    text = segment["text"].strip()
+    if len(text) <= limit:
+        return [segment]
+    words = text.split()
+    parts = []
+    while words:
+        remaining = len(" ".join(words))
+        if remaining <= limit:
+            parts.append(" ".join(words))
+            break
+        target = remaining / math.ceil(remaining / limit)
+        best, best_score, length = 1, None, -1
+        for index, word in enumerate(words, 1):
+            length += len(word) + 1
+            if length > limit:
+                break
+            bonus = limit * 0.2 if word[-1] in ".,;:!?…" else 0
+            score = abs(length - target) - bonus
+            if best_score is None or score < best_score:
+                best, best_score = index, score
+        parts.append(" ".join(words[:best]))
+        words = words[best:]
+    total = sum(len(part) for part in parts)
+    start, duration = segment["start"], segment["end"] - segment["start"]
+    cues, used = [], 0
+    for part in parts:
+        cue_start = start + duration * used / total
+        used += len(part)
+        cues.append(
+            {"start": cue_start, "end": start + duration * used / total, "text": part}
+        )
+    return cues
+
+
 def _ass_timestamp(seconds):
     centiseconds = max(0, round(seconds * 100))
     hours, centiseconds = divmod(centiseconds, 360000)
@@ -591,7 +633,7 @@ def _write_ass(
     # BorderStyle=3 uses OutlineColour for the opaque box (BackColour alone is ignored by libass).
     video_font_size = max(12, round(font_size * height / 360))
     box_padding = max(3, round(video_font_size * 0.4))
-    margin_horizontal = round(width * 0.07)
+    margin_horizontal = round(width * 0.03)
     position_x = round(width * x_position / 100)
     position_y = round(height * (100 - position) / 100)
     lines = [
@@ -608,7 +650,8 @@ def _write_ass(
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    for segment in segments:
+    limit = _cue_limit(width, height, font_size)
+    for segment in (cue for item in segments for cue in _split_cues(item, limit)):
         text = segment["text"].replace("\r", "")
         text = text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
         text = text.replace("\n", r"\N")

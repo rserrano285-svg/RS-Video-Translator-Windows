@@ -2,7 +2,14 @@
 
 Las versiones se documentan aquí y en las notas de release de GitHub; no se muestran en el nombre de la app.
 
-Versión actual: **V9** (2026-12-18).
+Versión actual: **V10** (2026-12-25).
+
+## V10 — Subtítulos sin amontonar (2026-12-25)
+
+- Las frases largas se muestran en trozos de máximo dos líneas, repartidos en el tiempo, en la vista previa, el video final y el `.srt`.
+- La vista previa ya puede usar hasta el 94 % del ancho (antes se quedaba en la mitad).
+- Cada renglón se llena a lo ancho antes de pasar al siguiente.
+- Incluye el fondo/opacidad del video final y el texto en videos verticales del último commit.
 
 ## Mejora — Sin ventana de consola (2026-12-18)
 

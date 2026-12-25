@@ -338,7 +338,7 @@ class VideoRenderTests(unittest.TestCase):
         self.assertIn("Style: Default,Arial,48,&H0034AB12", contents)
         self.assertIn("&H47000000,&H47000000", contents)
         self.assertIn("WrapStyle: 1", contents)
-        self.assertIn(",3,19,0,5,134,134,0,1", contents)
+        self.assertIn(",3,19,0,5,58,58,0,1", contents)
         self.assertIn(
             r"Dialogue: 0,0:00:01.25,0:00:02.50,Default,,0,0,0,,{\pos(960,886)}",
             contents,
